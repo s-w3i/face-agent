@@ -47,12 +47,58 @@ export function createVoice(heard, said, transcript = null) {
   function stop() {
     request?.abort();
     request = null;
-    if (playing) {
-      playing.source.stop();
-      playing.source.disconnect();
-      playing = null;
-    }
+    playing?.source?.stop();
+    playing?.source?.disconnect();
+    playing = null;
     said.textContent = '';
+  }
+
+  async function speakLocal(session, turn, text, voice, speed, onStart, speaker) {
+    stop();
+    const job = request = new AbortController();
+    const parts = sentences(text);
+    try {
+      const response = await fetch('/agent-speech', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session, turn, parts, voice, speed, speaker }), signal: job.signal,
+      });
+      if (!response.ok) throw new Error('Could not start the local speaker.');
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = '';
+      while (!job.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (job.signal.aborted) return false;
+        if (done) throw new Error('Speaker disconnected.');
+        const lines = (pending + value).split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          const event = JSON.parse(line);
+          if (event.error) throw new Error(event.error);
+          if (event.done) return true;
+          if ('ended' in event) {
+            playing = null;
+            said.textContent = '';
+          } else if ('index' in event) {
+            playing = { levels: event.levels, fps: event.fps, startedAt: performance.now() };
+            if (!job.started) {
+              job.started = true;
+              clearInput();
+              onStart();
+            }
+            said.textContent = parts[event.index];
+          }
+        }
+      }
+      return false;
+    } catch (error) {
+      if (job.signal.aborted) return false;
+      throw error;
+    } finally {
+      if (request === job) {
+        request = playing = null;
+        said.textContent = '';
+      }
+    }
   }
 
   async function speak(context, text, voice, speed, onStart) {
@@ -102,8 +148,14 @@ export function createVoice(heard, said, transcript = null) {
   }
 
   return {
-    hear, clearInput, holdInput: () => clearTimeout(timer), speak, stop,
-    playback: () => playing?.context.state === 'running' ? samplePlayback(playing.context, playing) : null,
+    hear, clearInput, holdInput: () => clearTimeout(timer), speak, speakLocal, stop,
+    playback() {
+      if (playing?.levels) {
+        const time = (performance.now() - playing.startedAt) / 1000;
+        return { time, level: playing.levels[Math.floor(time * playing.fps)] || 0 };
+      }
+      return playing?.context.state === 'running' ? samplePlayback(playing.context, playing) : null;
+    },
   };
 }
 

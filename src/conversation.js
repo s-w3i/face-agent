@@ -1,4 +1,5 @@
 import './conversation.css';
+import { agentControls } from './agent-controls.js';
 import { attachVoiceMotion, speakingPose } from './speaking.js';
 import { createVoice } from './voice.js';
 import { bodyFollow, gazePosition } from './tracking.js';
@@ -34,31 +35,37 @@ const devices = async path => {
 };
 
 let camera, target, acquired, cameraVersion = 0;
-function closeCamera() {
+function closeCamera(status = 'standby') {
+  controls.camera(status);
   cameraVersion++;
   camera?.close();
   camera = target = null;
 }
 async function openCamera() {
   const version = ++cameraVersion;
+  controls.camera('warming');
   try {
     const list = await devices('cameras');
-    if (cameraVersion !== version || !list.length) return;
-    const selected = list.find(c => c.id === saved('dots-camera')) || list[0];
-    camera = new EventSource('/gaze?camera=' + encodeURIComponent(selected.id));
-    camera.onerror = closeCamera;
+    if (cameraVersion !== version) return;
+    if (!list.length) return closeCamera('unavailable');
+    const selected = list.find(c => c.id === controls.preferred.camera) || list[0];
+    camera = new EventSource('/gaze?' + new URLSearchParams({ camera: selected.id, session }));
+    camera.onerror = () => { if (cameraVersion === version) closeCamera('unavailable'); };
     camera.onmessage = ({ data }) => {
+      if (cameraVersion !== version) return;
       const packet = JSON.parse(data);
-      if (packet.error) return closeCamera();
+      if (packet.error) return closeCamera('unavailable');
+      controls.camera(packet.detected ? 'tracking' : 'active');
       target = packet.detected ? packet : null;
       acquired = performance.now();
     };
-  } catch { /* Camera is optional and cannot block conversation. */ }
+  } catch { if (cameraVersion === version) closeCamera('unavailable'); }
 }
 
 function state(next) {
   const previous = document.body.dataset.state;
   document.body.dataset.state = next;
+  controls.mode(next);
   if (next === 'sleeping' || next === 'error') closeCamera();
   else if (previous === 'sleeping') openCamera();
   const id = activities[activityFor[next]];
@@ -130,11 +137,31 @@ async function loadFace() {
   requestAnimationFrame(frame);
 }
 
-let context, stream, session, currentTurn, revision = 0;
+let stream, session, currentTurn, revision = 0;
+const controls = agentControls(disconnect, async (id, choice) => {
+  if (id === 'camera') {
+    closeCamera();
+    if (!['sleeping', 'error'].includes(document.body.dataset.state)) await openCamera();
+  }
+  if (id === 'mic') {
+    if (!stream || stream.readyState !== EventSource.OPEN || !currentTurn) {
+      disconnect();
+      $('retry').hidden = true;
+      connect().catch(fail);
+      return;
+    }
+    const query = new URLSearchParams({ session, mic: choice });
+    const response = await fetch('/agent-microphone?' + query, { method: 'POST' });
+    if (!response.ok) throw new Error('Could not switch microphones. Check the connection.');
+    output.clearInput();
+  }
+});
+$('retry').onclick = () => location.reload();
 function disconnect() {
   revision++;
   stream?.close();
   stream = null;
+  currentTurn = null;
   closeCamera();
   output.stop();
   output.clearInput();
@@ -142,26 +169,41 @@ function disconnect() {
 function fail(error) {
   disconnect();
   $('hint').textContent = error.message;
-  $('activate').hidden = false;
-  $('activate').textContent = 'Try again';
-  $('activate').onclick = () => location.reload();
+  $('retry').hidden = false;
   state('error');
 }
 
 async function speak(text, turn, version) {
   const valid = () => version === revision && turn === currentTurn;
   try {
-    const completed = await output.speak(context, text, voice, speed, () => state('speaking'));
+    const completed = await output.speakLocal(session, turn, text, voice, speed,
+      () => state('speaking'), controls.preferred.speaker);
     if (!completed || !valid()) return;
     const ack = await fetch('/played?' + new URLSearchParams({ session, turn }), { method: 'POST' });
     if (!ack.ok) throw new Error('Lost the conversation connection.');
   } catch (error) { if (valid()) fail(error); }
 }
 
+// A tab can outlive a deployment. Compare Vite's hashed entry points before
+// taking the microphone back, including on a return from a hidden tab.
+async function pageChanged() {
+  const response = await fetch(location.href, { cache: 'reload' });
+  if (!response.ok) throw new Error('Cannot load the conversation page.');
+  const latest = new DOMParser().parseFromString(await response.text(), 'text/html');
+  const entry = doc => Array.from(doc.querySelectorAll('script[type="module"][src^="/assets/"],link[rel="stylesheet"][href^="/assets/"]'),
+    el => el.getAttribute('src') || el.getAttribute('href')).join('|');
+  return entry(latest) !== entry(document);
+}
+
 async function connect() {
+  if (controls.restarting()) return;
   const version = ++revision;
   state('sleeping');
+  controls.mode('starting');
   $('hint').textContent = 'Getting ready…';
+  const changed = await pageChanged();
+  if (version !== revision) return;
+  if (changed) return location.reload();
   while (version === revision) {
     const status = await devices('model-status');
     if (Object.values(status).includes('failed')) throw new Error('Speech model unavailable. Check Studio.');
@@ -171,7 +213,7 @@ async function connect() {
   if (version !== revision) return;
   const list = await devices('microphones');
   if (version !== revision) return;
-  const mic = list.find(m => m.id === saved('dots-mic')) || list[0];
+  const mic = list.find(m => m.id === controls.preferred.mic) || list[0];
   if (!mic) throw new Error('Connect a microphone to start.');
   session = crypto.randomUUID();
   stream = new EventSource('/conversation-events?' + new URLSearchParams({ session, name: person, mic: mic.id }));
@@ -180,6 +222,10 @@ async function connect() {
     if (version !== revision) return;
     const event = JSON.parse(data);
     if (event.error) return fail(new Error(event.error));
+    if (event.starting) {
+      $('hint').textContent = event.starting;
+      return;
+    }
     if (document.body.dataset.state === 'listening') {
       if (event.partial) output.hear(event.partial);
       if ('heard' in event) output.hear(event.heard);
@@ -187,13 +233,14 @@ async function connect() {
     if (!event.state) return;
     currentTurn = event.turn;
     state(event.state);
+    if (event.visual) controls.mode('looking');
     if (event.state === 'sleeping') {
       output.stop();
       output.clearInput();
       $('hint').textContent = 'Say “Hi ' + person + '” to wake me';
     } else {
       if (event.state === 'thinking') output.holdInput();
-      $('hint').textContent = event.state === 'listening' ? 'Listening…' : '';
+      $('hint').textContent = event.visual ? 'Looking…' : event.state === 'listening' ? 'Listening…' : '';
     }
     if (event.say) speak(event.say, event.turn, version);
   };
@@ -201,11 +248,6 @@ async function connect() {
 
 async function start() {
   await loadFace();
-  context = new AudioContext();
-  const button = $('activate');
-  button.onclick = () => context.resume();
-  context.onstatechange = () => { if (document.body.dataset.state !== 'error') button.hidden = context.state === 'running'; };
-  button.hidden = context.state === 'running';
   window.addEventListener('pagehide', disconnect);
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
   document.addEventListener('visibilitychange', () => {

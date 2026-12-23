@@ -13,6 +13,7 @@ class ConversationTests(unittest.TestCase):
         self.now = 0
         self.sent = []
         self.brain = Mock()
+        self.brain.choose_source.return_value = 'talk'
         self.pool = Mock()
         self.pool.submit.side_effect = lambda fn: fn()
         self.chat = Conversation('Mochi', lambda **event: self.sent.append(event),
@@ -29,7 +30,8 @@ class ConversationTests(unittest.TestCase):
     def answer(self, text, reply, end=False):
         self.brain.answer.return_value = reply, end
         self.event('text', text)
-        self.chat.handle(self.chat.events.get_nowait(), self.pool)
+        while not self.chat.events.empty():
+            self.chat.handle(self.chat.events.get_nowait(), self.pool)
         self.event('played')
 
     def test_wake_matching(self):
@@ -43,6 +45,7 @@ class ConversationTests(unittest.TestCase):
         self.event('text', 'What is your name?')
         self.assertEqual(self.chat.state, 'sleeping')
         self.brain.answer.assert_not_called()
+        self.brain.choose_source.assert_not_called()
 
     def test_sleep_hides_ambient_and_wake_transcripts(self):
         self.event('partial', 'Background')
@@ -119,6 +122,79 @@ class ConversationTests(unittest.TestCase):
         self.wake()
         self.answer('What did we discuss?', 'What would you like to talk about?')
         self.brain.answer.assert_called_with('Mochi', [], 'What did we discuss?')
+
+    def test_only_visual_finals_receive_an_image(self):
+        self.chat.snapshot.take = Mock(side_effect=[b'first', b'second'])
+        self.brain.vision = True
+        self.wake()
+        self.event('partial', 'What can you see?')
+        self.brain.choose_source.assert_not_called()
+        self.brain.choose_source.side_effect = ['talk', 'look', 'read', 'talk']
+        self.answer('What is your name?', 'Mochi.')
+        self.chat.snapshot.take.assert_not_called()
+        self.answer('What am I holding?', 'A bottle.', True)
+        self.chat.snapshot.take.assert_called_once_with(max_edge=512)
+        self.assertTrue(any(event.get('visual') for event in self.sent))
+        self.assertEqual(self.brain.answer.call_args.kwargs['image'], b'first')
+        self.assertEqual(self.chat.state, 'listening')
+        self.answer('How about now?', 'A pen.')
+        history, text = self.brain.choose_source.call_args.args
+        self.assertEqual(text, 'How about now?')
+        self.assertEqual(history[-1], dict(role='assistant', content='A bottle.', source='look'))
+        self.chat.snapshot.take.assert_called_with(max_edge=640)
+        self.assertEqual(self.brain.answer.call_args.kwargs['image'], b'second')
+        self.assertTrue(all(isinstance(m['content'], str) for m in self.chat.history))
+        self.chat.sleep()
+        self.wake()
+        self.answer('How about now?', 'What would you like to know?')
+        self.brain.choose_source.assert_called_with([], 'How about now?')
+        self.assertEqual(self.chat.snapshot.take.call_count, 2)
+
+    def test_source_is_decided_by_model_even_for_explicit_visual_words(self):
+        self.chat.snapshot.take = Mock()
+        self.wake()
+        self.answer('What am I holding?', 'Could you tell me more?')
+        self.chat.snapshot.take.assert_not_called()
+        self.assertFalse(any(event.get('visual') for event in self.sent))
+
+    def test_cancel_during_decision_does_not_take_photo(self):
+        self.wake()
+        self.chat.snapshot.take = Mock()
+        def stop(*args):
+            self.chat.stopped.set()
+            return 'look'
+        self.brain.choose_source.side_effect = stop
+        self.event('text', 'What do you see?')
+        self.chat.snapshot.take.assert_not_called()
+        self.brain.answer.assert_not_called()
+
+    def test_no_camera_does_not_guess_or_disconnect(self):
+        self.brain.vision = True
+        self.brain.choose_source.return_value = 'look'
+        self.chat.snapshot.take = Mock(return_value=None)
+        self.answer('Hi Mochi, what do you see?', 'Unused')
+        self.assertIn('camera', self.chat.history[-1]['content'])
+        self.assertEqual(self.chat.history[-1]['source'], 'talk')
+        self.assertEqual(self.chat.state, 'listening')
+        self.brain.answer.assert_not_called()
+        self.brain.vision = False
+        self.answer('Look at this.', 'Unused')
+        self.chat.snapshot.take.assert_called_once()
+        self.assertIn('image model', self.chat.history[-1]['content'])
+
+    def test_change_microphone_preserves_turn_and_history(self):
+        self.wake()
+        self.answer('My name is Ada.', 'Hi, Ada.')
+        turn = self.chat.turn
+        self.event('voice', True)
+        self.chat.change_microphone('usb')
+        self.chat.handle(self.chat.events.get_nowait(), self.pool)
+        self.assertEqual(self.chat.mic, 'usb')
+        self.assertFalse(self.chat.hearing)
+        self.assertTrue(self.chat.capture_stop.is_set())
+        self.assertFalse(self.chat.stopped.is_set())
+        self.assertEqual(self.chat.turn, turn)
+        self.assertEqual(self.chat.history[0]['content'], 'My name is Ada.')
 
     def test_explicit_farewell(self):
         for text in ['Bye, Mochi!', 'Thanks, that’s all.', 'Please go back to sleep.', 'GOOD-BYE!']:

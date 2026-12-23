@@ -66,3 +66,40 @@ test('unanswered input expires, while a pending reply holds it until playback', 
   t.mock.timers.tick(9000);
   assert.equal(heard.textContent, 'Two');
 });
+
+test('local speech needs no browser audio permission and follows sentence markers', async t => {
+  const heard = {}, said = {};
+  const output = createVoice(heard, said);
+  const channel = new TransformStream();
+  const writer = channel.writable.getWriter();
+  const send = async packet => {
+    await writer.write(new TextEncoder().encode(JSON.stringify(packet) + '\n'));
+    await tick();
+  };
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(path, '/agent-speech');
+    assert.deepEqual(JSON.parse(options.body), {
+      session: 'room', turn: 3, parts: ['Hi!', 'How are you?'], voice: 'af_heart', speed: 1,
+    });
+    return new Response(channel.readable);
+  });
+  output.hear('Hello');
+  let starts = 0;
+  const finished = output.speakLocal('room', 3, 'Hi! How are you?', 'af_heart', 1, () => starts++);
+  assert.equal(heard.textContent, 'Hello');
+  await send({ index: 0, levels: [0.75], fps: 1 });
+  assert.equal(heard.textContent, '');
+  assert.equal(said.textContent, 'Hi!');
+  assert.equal(output.playback().level, 0.75);
+  await send({ ended: 0 });
+  assert.equal(said.textContent, '');
+  await send({ index: 1, levels: [0.8], fps: 1 });
+  assert.equal(said.textContent, 'How are you?');
+  assert.equal(starts, 1);
+  await send({ ended: 1 });
+  await send({ done: true });
+  await writer.close();
+  assert.equal(await finished, true);
+  assert.equal(output.playback(), null);
+  assert.equal(said.textContent, '');
+});

@@ -7,15 +7,35 @@
 ## Run a conversation
 
 1. From `/home/usern/face`, run `./run.sh`. Open [Studio](http://127.0.0.1:5173/) and set a short spoken name, appearance, microphone, camera, voice and animation. Wait for the appearance to save. Stop any device preview in other tabs.
-2. Select **Conversation** or open the [character display](http://127.0.0.1:5173/conversation.html) in the same browser profile and origin. Use **Enable sound** if the browser blocks audio. The page reuses local llama.cpp on port 8080 or launches `./run-llm.sh` when needed. Set `LLM_PORT` on both scripts to use another port.
+2. Select **Conversation** or open the [character display](http://127.0.0.1:5173/conversation.html) in the same browser profile and origin. Voice starts automatically through the robot’s local audio output. The page reuses local llama.cpp on port 8080 or launches `./run-llm.sh` when needed. Set `LLM_PORT` on both scripts to use another port.
 3. Say “Hi” followed by the displayed name. To ask a question right away, say “Hi Felipe, what is the capital of Japan?” using your saved name. The character greets you and answers. Continue after it finishes speaking. Say “Goodbye” to end immediately after the farewell.
 4. Go back to Studio to edit the character. Hiding or leaving the conversation page releases the input streams. Returning starts a fresh sleeping session.
+
+### On-demand camera questions
+
+OpenCV tracks gaze locally while the character is awake. After the wake and farewell checks, `LocalBrain.choose_source` in `scripts/dialogue.py` sends the final transcript, recent dialogue and the previous answer's source to Qwen. The request contains only text. Qwen chooses one token through llama.cpp's local `/completion` endpoint. This lets the same “How about now?” refer to a new object after a visual question or stay in a conversation about arithmetic.
+
+- `talk` answers from text alone. A timeout or invalid decision also takes this path.
+- `look` requests one fresh picture with a long edge up to 512 pixels.
+- `read` requests one fresh picture with a long edge up to 640 pixels for small details.
+
+The model can misinterpret a request. To disable image analysis, start the local model with `FACE_VISION=off`. This leaves local gaze tracking available.
+
+During **Looking…**, the next unmirrored image from that session is resized and encoded in memory. The agent sends a single JPEG to local llama.cpp with the question. It sends no video. The session retains up to five exchanges and their source labels. Sleep clears that history. The application never writes images to disk or includes old photos in future requests. If no frame arrives within three seconds, the agent reports a camera problem and keeps conversing.
+
+The first connection checks llama.cpp vision support and warms the projector with a blank image. The launcher defaults to GPU projection when the companion file is installed. Set `FACE_VISION=cpu` to offload the projector, or `FACE_VISION=off` to disable it. An already running external server must have its own projector enabled. See the [benchmark](benchmarks/vision.md).
+
+### Conversation controls
+
+Open the menu at the top left to see the current mode, Qwen, Whisper, Silero VAD and Kokoro status, and the available devices. Selecting a microphone restarts capture while keeping conversation history. A camera change takes effect immediately while awake or at the next wake. A speaker change applies to the next reply. These choices are saved for this browser profile. The camera and microphone preferences are shared with Studio. Speaker selection affects the conversation page only.
+
+Choose **Restart face agent** and confirm to end the session, restart the local server, warm the speech models and reconnect in sleep mode. The server stops and relaunches the Qwen process it owns. An independently started llama.cpp server stays running. Saved device choices and appearance are preserved. If the server is already down, start it with `./run.sh`.
 
 ### Subtitle behavior for every mode
 
 The shared speech player in `src/voice.js` controls subtitles in both Studio and the character display. Use this player for every spoken prompt, status report, task confirmation and conversation turn. Each live transcript replaces the top caption as speech continues. Earlier words may be corrected. Keep that caption while preparing a reply, then clear it on the first audio start. Unanswered input clears after 4.5 seconds.
 
-Kokoro renders a separate buffer for each sentence and prepares the next sentence during playback. Show only the sentence currently playing at bottom center. Clear it at the end of the buffer, on cancellation or on a playback error. Acknowledge the complete utterance only after its last sentence ends. The conversation timeout is separate from these display rules.
+Conversation uses `scripts/speaker.py` and `paplay` on Linux. It sends the display sentence boundaries and volume measurements from the speech audio to drive captions and animation. Studio preview uses browser audio. Both paths use Kokoro, which renders a separate buffer for each sentence and prepares the next sentence during playback. Show only the sentence currently playing at bottom center. Clear it at the end of the buffer, on cancellation or on a playback error. Acknowledge the complete utterance only after its last sentence ends. The conversation timeout is separate from these display rules.
 
 ### Conversation behavior
 

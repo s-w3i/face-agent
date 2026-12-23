@@ -7,6 +7,37 @@
   <title>Conversation</title>
 </head>
 <body data-state="sleeping">
+  <aside id="controls" aria-label="Face agent controls">
+    <button id="menu" aria-label="Menu for agent status and controls" aria-expanded="false" aria-controls="panel" title="Agent status">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      <span>Menu</span>
+    </button>
+    <section id="panel" hidden aria-label="Agent status">
+      <header><h1>Face agent</h1><span id="mode">Starting</span></header>
+      <h2>Models</h2>
+      <dl>
+        <div><dt>Qwen 3.5 · 2B</dt><dd id="qwen">Checking</dd></div>
+        <div><dt>Qwen vision</dt><dd id="vision">Checking</dd></div>
+        <div><dt>Whisper base.en</dt><dd id="whisper">Checking</dd></div>
+        <div><dt>Silero VAD</dt><dd id="silero">Checking</dd></div>
+        <div><dt>Kokoro</dt><dd id="kokoro">Checking</dd></div>
+      </dl>
+      <h2>Devices</h2>
+      <dl id="devices">
+        <div><dt><label for="mic-device">Microphone</label></dt><dd id="mic">Standby</dd><dd><select id="mic-device" disabled><option>Checking…</option></select></dd></div>
+        <div><dt><label for="speaker-device">Speaker</label></dt><dd id="speaker">Checking</dd><dd><select id="speaker-device" disabled><option>Checking…</option></select></dd></div>
+        <div><dt><label for="camera-device">Camera</label></dt><dd id="camera">Standby</dd><dd><select id="camera-device" disabled><option>Checking…</option></select></dd></div>
+      </dl>
+      <div id="actions">
+        <p id="notice" role="status"></p>
+        <button id="cancel" hidden>Cancel</button>
+        <button id="restart" disabled>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-6v6h6"/></svg>
+          <span>Restart face agent</span>
+        </button>
+      </div>
+    </section>
+  </aside>
   <main>
     <p id="heard" role="status"></p>
     <section id="portrait" aria-label="Character">
@@ -15,7 +46,7 @@
     <footer>
       <p id="said" role="status"></p>
       <p id="hint">Getting ready…</p>
-      <button hidden id="activate">Enable sound</button>
+      <button hidden id="retry">Try again</button>
     </footer>
   </main>
   <script type="module" src="/src/conversation.js"></script>

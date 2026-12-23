@@ -8,6 +8,7 @@ import traceback
 
 from dialogue import farewell, wake_request
 from speech_context import recognition_hints
+from vision import Snapshot
 from microphone import listen
 
 REPLY_WINDOW = 5.0
@@ -25,9 +26,14 @@ class Conversation:
         self.name, self.send, self.brain, self.clock = name, send, brain, clock
         self.events = queue.Queue()
         self.stopped = threading.Event()
+        self.capture_stop = threading.Event()
+        self.mic = None
         self.turn = 0
         self.state = 'sleeping'
         self.history = []
+        self.snapshot = Snapshot()
+        self.reply = None
+        self.speaker_lock = threading.Lock()
         self.speech_hints = name
         self.deadline = None
         self.ending = False
@@ -44,12 +50,14 @@ class Conversation:
     def sleep(self):
         self.turn += 1
         self.history.clear()
+        self.reply = None
         self.speech_hints = self.name
         self.deadline = None
         self.hearing = self.ending = False
         self.transition('sleeping')
 
     def say(self, reply, end=False):
+        self.reply = reply
         self.ending = end
         self.deadline = self.clock() + 90  # Bound a lost playback acknowledgment.
         self.transition('preparing', say=reply)
@@ -74,14 +82,35 @@ class Conversation:
             context = list(self.history)
             def infer():
                 try:
-                    reply, end = self.brain.answer(self.name, context, question)
+                    source = self.brain.choose_source(context, question)
+                    if self.stopped.is_set() or turn != self.turn:
+                        return
+                    if source in ('look', 'read'):
+                        self.events.put(Event('looking', turn))
+                        reply, source = self.look(context, question, source)
+                        end = False
+                    else:
+                        reply, end = self.brain.answer(self.name, context, question)
                     if waking:
                         reply = 'Hi! ' + reply
-                    self.events.put(Event('answer', turn, (question, reply, end)))
+                    self.events.put(Event('answer', turn, (question, reply, end, source)))
                 except Exception:
                     traceback.print_exc()
                     self.events.put(Event('failure', turn, 'Qwen unavailable. Check the local server.'))
             pool.submit(infer)
+
+    def look(self, context, question, source):
+        if not self.brain.vision:
+            return "My image model isn't available right now.", 'talk'
+        try:
+            image = self.snapshot.take(max_edge=640 if source == 'read' else 512)
+            if image is None or self.stopped.is_set():
+                return "I couldn't get a camera picture. Could you check the camera?", 'talk'
+            reply, _ = self.brain.answer(self.name, context, question, image=image)
+            return reply, source
+        except Exception:
+            traceback.print_exc()
+            return "I couldn't analyze that picture. Could you try again?", 'talk'
 
     def handle(self, event, pool):
         if event.kind == 'failure' and event.turn in (self.turn, -1):
@@ -98,16 +127,19 @@ class Conversation:
                 self.heard(event.value, pool)
             elif self.state == 'listening':
                 self.send(heard='')
+        elif event.kind == 'looking' and self.state == 'thinking':
+            self.transition('thinking', visual=True)
         elif event.kind == 'answer' and self.state == 'thinking':
-            question, reply, end = event.value
+            question, reply, end, source = event.value
             self.history.extend([dict(role='user', content=question),
-                                 dict(role='assistant', content=reply)])
+                                 dict(role='assistant', content=reply, source=source)])
             # Keep complete pairs and leave ample room for the next turn.
             while len(self.history) > 10 or sum(len(m['content'].encode()) for m in self.history) > 2000:
                 del self.history[:2]
             self.speech_hints = recognition_hints(self.name, self.history)
             self.say(reply, end)
         elif event.kind == 'played' and self.state == 'preparing':
+            self.reply = None
             if self.ending:
                 self.sleep()
             else:
@@ -118,8 +150,18 @@ class Conversation:
         if self.deadline is not None and self.clock() >= self.deadline and not self.hearing:
             self.sleep()
 
+    def change_microphone(self, device):
+        # Stop only audio capture. Preserve history, playback and the active turn.
+        self.mic = device
+        self.capture_stop.set()
+        self.events.put(Event('voice', self.turn, False))
+
     def run(self, mic):
+        self.mic = mic
+
         def audio_event(**packet):
+            if self.capture_stop.is_set():
+                return
             turn = self.input_turn()
             if turn is None:
                 return
@@ -132,8 +174,15 @@ class Conversation:
 
         def microphone():
             try:
-                listen(mic, self.stopped, audio_event, self.input_turn, hotwords=lambda: self.speech_hints,
-                       previews_enabled=lambda: self.state == 'listening')
+                while True:
+                    self.capture_stop.clear()
+                    if self.stopped.is_set():
+                        return
+                    listen(self.mic, self.capture_stop, audio_event, self.input_turn,
+                           hotwords=lambda: self.speech_hints,
+                           previews_enabled=lambda: self.state == 'listening')
+                    if not self.capture_stop.is_set():
+                        raise RuntimeError('Microphone closed')
             except Exception:
                 traceback.print_exc()
                 self.events.put(Event('failure', -1, 'Microphone disconnected.'))
@@ -154,3 +203,5 @@ class Conversation:
                         heartbeat = self.clock() + .5
             finally:
                 self.stopped.set()
+                self.snapshot.offer(None)
+                self.capture_stop.set()
