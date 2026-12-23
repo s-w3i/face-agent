@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here"
+exec "$here/ld-linux-x86-64.so.2" --library-path "$here" "$here/llama-server" "$@"

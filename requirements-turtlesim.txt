@@ -1,6 +1,0 @@
--r requirements.txt
-# ROS bindings need NumPy and PyYAML inside an isolated virtual environment.
-# rclpy/turtlesim come from the ROS installation.
-numpy>=1.21,<2
-PyYAML>=6,<7
-mcp>=2,<3

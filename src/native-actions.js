@@ -22,10 +22,6 @@ export const ORIGINAL_ACTIONS = [
   { id: 'input-received', label: 'Input received', kind: 'outcome', activity: 6, outcome: 3, duration: 8, description: 'Needs input, followed by its native InputReceived completion.' },
   { id: 'thinking-resolved', label: 'Thinking resolved', kind: 'outcome', activity: 5, outcome: 4, duration: 8, description: 'Thinking, followed by its native ThinkingResolved completion.' },
 ];
-export const VOICE_ACTIONS = [
-  { id: 'listening', label: 'Listening', kind: 'voice', description: 'Added motion: leans forward, stretches attentively, and makes small acknowledgment nods.' },
-  { id: 'speaking', label: 'Speaking', kind: 'voice', description: 'Added motion: changes the body contour with syllables, emphasis, and pauses. Try Fixed speech level to compare silence and full volume.' },
-];
 export function signatureActions(heroes) {
   return heroes.map(hero => ({ id: `signature:${hero.id}`, label: `${hero.title} signature`, kind: 'hero', hero: hero.id, title: hero.title, reaction: 2, duration: 8,
     description: `${hero.title}’s original signature. Its outfit is shown temporarily; your look returns afterward.` }));

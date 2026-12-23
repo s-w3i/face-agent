@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Conversation</title>
+</head>
+<body data-state="sleeping">
+  <main>
+    <p id="heard" role="status"></p>
+    <section id="portrait" aria-label="Character">
+      <canvas id="face" role="img"></canvas>
+    </section>
+    <footer>
+      <p id="said" role="status"></p>
+      <p id="hint">Getting ready…</p>
+      <button hidden id="activate">Enable sound</button>
+    </footer>
+  </main>
+  <script type="module" src="/src/conversation.js"></script>
+</body>
+</html>

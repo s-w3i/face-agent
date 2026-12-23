@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Download checksum-verified OpenCV models to this device's cache."""
+"""Download checksum-verified OpenCV models to the workspace."""
 import hashlib
 import os
 from pathlib import Path
 import tempfile
+import sys
 from urllib.request import urlopen
 
 REVISION = '47534e27c9851bb1128ccc0102f1145e27f23f98'
@@ -13,7 +14,7 @@ MODELS = (
     ('face_recognition_sface', 'face_recognition_sface_2021dec.onnx',
      '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79', 38696353),
 )
-MODEL_DIR = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'face-agent/tracking'
+MODEL_DIR = Path(__file__).resolve().parents[1] / 'models' / 'tracking'
 
 
 def model_paths(directory=MODEL_DIR):
@@ -27,7 +28,7 @@ def ensure_models(directory=MODEL_DIR):
         path = directory / name
         if path.is_file() and path.stat().st_size == size and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             continue
-        print(f'Downloading {name} ({size / 1024 / 1024:.1f} MiB)…', flush=True)
+        print(f'Downloading {name} ({size / 1024 / 1024:.1f} MiB)…', file=sys.stderr, flush=True)
         descriptor, temporary = tempfile.mkstemp(prefix=name + '.', dir=directory)
         try:
             digest = hashlib.sha256(); total = 0
